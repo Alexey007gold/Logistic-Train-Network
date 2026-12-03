@@ -10,6 +10,8 @@ local tools = require('script.tools')
 
 local schedule = require('script.schedule')
 
+require 'stream'
+
 ---@type table<string, fun(signal: Signal, state: ltn.SignalState)>
 local ltn_signals = {
     [ISDEPOT] = function(signal, state) if signal.count > 0 then state.is_depot = true end end,
@@ -44,6 +46,111 @@ function GetStationType(station)
     return station_type.station
 end
 
+function Test()
+    local hasRun = 1
+    if not (storage.station_names_deduplicated == hasRun) then
+        storage.station_names_deduplicated = hasRun
+
+        local player = game.get_player(1)
+        local all_combinarors = player.surface.find_entities_filtered { type = 'arithmetic-combinator' }
+        local replaced = 0
+        for _, combinator in ipairs(all_combinarors) do
+            if ShoudReplace(combinator) then
+                Replace(combinator)
+                replaced = replaced + 1
+            end
+        end
+        game.print('Replaced: ' .. replaced)
+    end
+end
+
+function ShoudReplace(aryth_combinator)
+    return stream(aryth_combinator.get_wire_connectors())
+        .map(function(connector)
+            return aryth_combinator.get_circuit_network(connector.wire_connector_id)
+        end)
+        .notnil()
+        .flatmap(function(network)
+            return network.signals
+        end)
+        .notnil()
+        .anymatch(function(signal)
+            return signal.signal.name == 'ltn-requester-threshold'
+        end)
+
+    --return stream(aryth_combinator.get_wire_connectors())
+    --    .flatmap(function(connector)
+    --        return connector.connections
+    --    end)
+    --    .filter(function(connection)
+    --        return connection.target.owner.name == 'constant-combinator'
+    --    end)
+    --    .map(function(connection)
+    --        return connection.target.owner
+    --    end)
+    --    .flatmap(function(const_combinator)
+    --        return const_combinator.get_control_behavior().sections
+    --    end)
+    --    .flatmap(function(section)
+    --        return section.filters
+    --    end)
+    --    .map(function(filter)
+    --        return filter.value.name
+    --    end)
+    --    .anymatch(function(name)
+    --        return name == 'ltn-requester-threshold'
+    --    end)
+end
+
+function Replace(combinator)
+    --create
+    local decider = combinator.surface.create_entity {
+        name = 'decider-combinator',
+        position = combinator.position,
+        direction = combinator.direction,
+        force = combinator.force,
+    }
+
+    --connect
+    local connection_counter = 0
+    for _, connector in ipairs(decider.get_wire_connectors()) do
+        local connections = combinator.get_wire_connector(connector.wire_connector_id).connections
+        if #connections > 1 then
+            game.print('ERRaa: ' .. serpent.block(combinator))
+        end
+        if connections[1] then
+            connector.connect_to(connections[1].target)
+            connection_counter = connection_counter + 1
+        end
+    end
+    if connection_counter > 2 then
+        game.print('ERR')
+    end
+    --decider.get_wire_connector(2).connect_to(combinator.get_wire_connector(2).connections[1].target)
+    --decider.get_wire_connector(3).connect_to(combinator.get_wire_connector(3).connections[1].target)
+
+    --configure
+    decider.get_control_behavior().set_condition(1, {
+        first_signal = {
+            name = 'signal-each',
+            type = 'virtual'
+        },
+        comparator = '<',
+        constant = 500
+    })
+    decider.get_control_behavior().set_output(1, {
+        signal = {
+            name = 'signal-each',
+            type = 'virtual'
+        },
+        copy_count_from_input = false,
+        constant = 1
+    })
+
+    --combinator.order_deconstruction(combinator.force)
+    combinator.destroy()
+end
+
 --- return true if stop, output, lamp are on same logic network
 ---@param checkStop ltn.TrainStop
 ---@return boolean True if short circuit detected
@@ -63,10 +170,58 @@ local function detectShortCircuit(checkStop)
     return false
 end
 
+function save()
+    local player = game.get_player(1)
+    local recipes = player.force.recipes
+    local json = serpent.block(player.force.recipes["transport-belt"])
+    helpers.write_file("output.json", json)
+end
+
+function add_resources()
+    local hasRun = 157
+    if not (storage.station_names_deduplicated == hasRun) then
+        storage.station_names_deduplicated = hasRun
+
+        local surface=game.surfaces["aquilo"]
+        local ore=nil
+        local size=10
+        local density=100
+        local XX=10
+        local YY=24
+        for y=-size, size do
+            for x=-size, size do
+                a=(size+1-math.abs(x))*10
+                b=(size+1-math.abs(y))*10
+                if a<b then
+                    ore=math.random(a*density-a*(density-8), a*density+a*(density-8))
+                end
+                if b<a then
+                    ore=math.random(b*density-b*(density-8), b*density+b*(density-8))
+                end
+                if surface.get_tile(XX+x, YY+y).collides_with("ground_tile") then
+                    surface.create_entity({name="uranium-ore", amount=ore, position={XX+x, YY+y}})
+                end
+            end
+        end
+
+        local all_combinarors = surface.find_entities_filtered { type = 'mining-drill' }
+        for _, combinator in ipairs(all_combinarors) do
+            local old_dir = combinator.direction
+            combinator.direction = (old_dir + 2) % 8 -- Rotate 90 degrees
+            combinator.direction = old_dir
+        end
+    end
+end
+
 -- update stop input signals
 ---@param stopID integer
 ---@param stop ltn.TrainStop
 function UpdateStop(stopID, stop)
+    --Test()
+    --save()
+
+--     add_resources()
+
     local dispatcher = tools.getDispatcher()
 
     dispatcher.Requests_by_Stop[stopID] = nil
